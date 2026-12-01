@@ -1,0 +1,52 @@
+# Blueprint do Render (plano GRATUITO). Cria o banco PostgreSQL e os dois serviços.
+# Variáveis com "sync: false" são pedidas no painel na primeira criação (nada de segredo no repositório).
+databases:
+  - name: nebuly-db
+    plan: free
+    databaseName: nebuly
+    user: nebuly
+
+services:
+  # 1) Social: contas (login Google), perfis, amizades, presença e notificações em tempo real (SSE)
+  - type: web
+    name: nebuly-social
+    runtime: python
+    plan: free
+    rootDir: social
+    buildCommand: pip install -r requirements.txt
+    # 1 worker (a presença é em memória) com várias threads (cada conexão SSE ocupa uma)
+    startCommand: gunicorn wsgi:app --bind 0.0.0.0:$PORT --worker-class gthread --workers 1 --threads 32 --timeout 0 --graceful-timeout 20
+    healthCheckPath: /v1/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.3
+      - key: DATABASE_URL
+        fromDatabase:
+          name: nebuly-db
+          property: connectionString
+      - key: NEBULY_GOOGLE_CLIENT_IDS   # o MESMO nebuly.googleClientId do app (Client ID Android do Google Cloud)
+        sync: false
+      - key: LOG_LEVEL
+        value: INFO
+
+  # 2) Mídia: metadados, pesquisa e download AUTORIZADO via yt-dlp + FFmpeg (Docker)
+  - type: web
+    name: nebuly-media
+    runtime: docker
+    plan: free
+    dockerfilePath: ./media/Dockerfile
+    dockerContext: ./media
+    healthCheckPath: /v1/health
+    envVars:
+      - key: NEBULY_GOOGLE_CLIENT_IDS
+        sync: false
+      - key: AUTHORIZED_DOMAINS     # sites que VOCÊ autoriza (ex.: archive.org). Vazio = só conteúdo Creative Commons
+        sync: false
+      - key: AUTHORIZED_CHANNELS    # opcional: extrator:id (ex.: youtube:UCxxxxxxxx)
+        sync: false
+      - key: MAX_DOWNLOAD_MB
+        value: "80"
+      - key: MAX_DURATION_MIN
+        value: "20"
+      - key: MAX_CONCURRENT_DOWNLOADS
+        value: "1"

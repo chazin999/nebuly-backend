@@ -1,11 +1,20 @@
-# Serviço de download do Nebuly: Python + yt-dlp + FFmpeg. Imagem enxuta para caber no plano gratuito do Render (512 MB).
-FROM python:3.12-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Base Cobalt fornece Node 24 e dependências nativas; os auxiliares ficam internos
+# ao mesmo container do Flask, sem uma segunda URL pública para abusos.
+FROM ghcr.io/imputnet/cobalt:11
+USER root
+RUN apk add --no-cache python3 py3-pip ffmpeg git curl \
+    && python3 -m venv /opt/venv
+COPY requirements.txt /tmp/requirements.txt
+RUN /opt/venv/bin/pip install --no-cache-dir -r /tmp/requirements.txt
+RUN git clone --depth 1 --branch main https://github.com/milancodess/universalDownloader.git /opt/universalDownloader \
+    && cd /opt/universalDownloader && npm install --omit=dev
+WORKDIR /opt/nebuly-media
 COPY . .
-ENV PYTHONUNBUFFERED=1 PORT=10000
-# 1 processo: o limite de downloads simultâneos e o cache de autenticação são em memória.
-CMD ["sh", "-c", "exec gunicorn wsgi:app --bind 0.0.0.0:${PORT} --worker-class gthread --workers 1 --threads 6 --timeout 900"]
+COPY run-services.sh /usr/local/bin/run-nebuly-services
+RUN chmod 755 /usr/local/bin/run-nebuly-services && chown -R node:node /opt/nebuly-media /opt/universalDownloader
+ENV PATH="/opt/venv/bin:$PATH" PYTHONUNBUFFERED=1 PORT=10000 \
+    API_PORT=9001 API_LISTEN_ADDRESS=127.0.0.1 \
+    COBALT_API_URL=http://127.0.0.1:9001 \
+    UNIVERSAL_DOWNLOADER_API_URL=http://127.0.0.1:3000
+USER node
+ENTRYPOINT ["/usr/local/bin/run-nebuly-services"]

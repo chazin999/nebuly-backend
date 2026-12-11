@@ -15,7 +15,7 @@ Dois serviços para o plano **gratuito** do Render + um PostgreSQL gratuito (`re
    ```
 2. Render > **New > Blueprint** > escolha o repositório. Preencha quando pedir:
    - `NEBULY_GOOGLE_CLIENT_IDS` (nos dois serviços): o **mesmo** Client ID do Google que está em `nebuly.googleClientId` no app;
-   - `AUTHORIZED_DOMAINS` (mídia): sites que **você** autoriza para download (ex.: `archive.org`). Vazio = só conteúdo Creative Commons;
+   - `AUTHORIZED_DOMAINS` (mídia): por padrão, `youtube.com,youtu.be,tiktok.com,instagram.com`; domínios extras podem ser configurados;
    - `AUTHORIZED_CHANNELS` (mídia, opcional): `extrator:id`.
 3. Quando os dois estiverem "Live": `https://nebuly-social.onrender.com/v1/health` e `https://nebuly-media.onrender.com/v1/health` (os endereços reais aparecem no painel).
 4. No app (`local.properties`): `nebuly.backendUrl=https://<nebuly-social>.onrender.com` e `nebuly.mediaBackendUrl=https://<nebuly-media>.onrender.com`.
@@ -27,7 +27,7 @@ Compatível com o `BackendClient` já existente no app.
 
 ## API de mídia
 `GET /health` (público) · `GET /capabilities` · `GET /search?q=&source=youtube|soundcloud&limit=` · `GET /analyze?url=` · `POST /download {url, kind: audio|video, audioFormat, bitrateKbps, height, container}`.
-**Não há endpoint de streaming ao vivo**: o servidor não extrai fluxos para tocar fora do player oficial. Baixar é permitido só com base de direito (licença Creative Commons ou fonte autorizada por você); ao vivo, playlists, DRM e acesso restrito são sempre recusados.
+**Não há endpoint de streaming ao vivo**: o servidor não extrai fluxos para tocar fora do player oficial. Plataformas públicas configuradas e conteúdo Creative Commons podem ser baixados; ao vivo, playlists, DRM e acesso restrito são sempre recusados.
 
 ## Segurança
 Sem segredos no app/repositório (tudo em variáveis de ambiente) · tokens verificados no endpoint do Google (audiência conferida) · limite de requisições por usuário e por IP · corpo ≤ 16 KB/8 KB · CORS só para origens listadas em `CORS_ORIGINS` (o app Android não precisa) · SSRF: só http(s) público, nome resolvido e qualquer IP interno bloqueado · downloads só em pasta temporária apagada ao fim, 1 por vez, limites de duração/tamanho · logs sem tokens.
@@ -37,7 +37,7 @@ Sem segredos no app/repositório (tudo em variáveis de ambiente) · tokens veri
 - As horas gratuitas (750/mês) são **compartilhadas** pelos serviços web gratuitos do mesmo workspace.
 - O PostgreSQL gratuito do Render **expira** (segundo a documentação do Render que conheço: 30 dias, com um período de carência); para dados permanentes use um plano pago ou um Postgres gratuito externo (Neon, Supabase): basta trocar `DATABASE_URL`. Confirme os prazos no painel.
 - Disco efêmero: nada é guardado em arquivo (por isso o download é entregue na resposta).
-- yt-dlp a partir de IPs de datacenter costuma receber "confirme que você não é um robô" no YouTube; o servidor **não** usa cookies nem contorna isso. Fontes como archive.org e conteúdo Creative Commons funcionam melhor.
+- yt-dlp a partir de IPs de datacenter pode receber "confirme que você não é um robô"; o app tenta os provedores alternativos e o fallback local, sem cookies.
 - `GET /v1/capabilities` informa os motores ativos. Downloads de provedores continuam limitados a `AUTHORIZED_DOMAINS`; a API exige o Bearer token Google.
 - Presença e entrega SSE são em memória de **uma** instância (1 worker). Notificações ficam salvas no banco, então nada se perde se reiniciar.
 

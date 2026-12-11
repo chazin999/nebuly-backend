@@ -1,16 +1,18 @@
-"""Serviço de download/metadados do Nebuly (Flask + yt-dlp + FFmpeg). Roda no plano gratuito do Render: nada é guardado em disco
+"""Serviço de download/metadados do Nebuly (Flask, yt-dlp, gallery-dl, Instaloader, Cobalt e universalDownloader). Nada fica em disco
 permanentemente (cada download usa uma pasta temporária apagada ao terminar) e só 1 download por vez (memória de 512 MB)."""
 import json
 import logging
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
 import uuid
+import requests
 from collections import defaultdict, deque
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from flask import Flask, Response, g, jsonify, request
 from werkzeug.exceptions import HTTPException
@@ -118,6 +120,105 @@ def create_app(settings=None, runner=None, verifier=None, resolver=urlguard.defa
             code = {"UNSUPPORTED": 422, "RESTRICTED": 403, "GEO": 403, "BOT_CHECK": 502, "NETWORK": 502, "TIMEOUT": 504, "RATE_LIMIT": 429, "FILTERED": 422, "EXTRACTOR_BROKEN": 502}.get(e.kind, 502)
             raise ApiError(code, str(e), e.kind)
 
+    def alternate_media(url, choice, workdir):
+        """Fallbacks for approved links the primary yt-dlp extractor cannot finish."""
+        audio = choice["kind"] == "audio"
+        extensions = {"mp3", "m4a", "opus", "aac", "wav", "flac", "ogg", "oga", "weba"} if audio else {"mp4", "mkv", "webm", "mov", "m4v"}
+
+        def save_stream(stream, suggested="", fallback="download"):
+            disposition = stream.headers.get("Content-Disposition", "")
+            match = re.search(r"filename\*=UTF-8''([^;]+)|filename=\"?([^;\"]+)", disposition, re.I)
+            header_name = (match.group(1) or match.group(2)) if match else ""
+            name = os.path.basename(header_name or suggested or fallback)
+            ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+            if ext not in extensions:
+                ext = (choice["audioFormat"] if audio and choice["audioFormat"] in extensions else "m4a") if audio else choice["container"]
+            base = re.sub(r"[^\w .()\-]+", "_", name.rsplit(".", 1)[0], flags=re.UNICODE).strip(" ._")[:100] or fallback
+            path = os.path.join(workdir, "%s.%s" % (base, ext))
+            written = 0
+            cap = s.max_download_mb * 1024 * 1024 if s.max_download_mb else 0
+            try:
+                with open(path, "wb") as f:
+                    for chunk in stream.iter_content(64 * 1024):
+                        if not chunk:
+                            continue
+                        written += len(chunk)
+                        if cap and written > cap:
+                            raise ApiError(413, "O arquivo passa do limite do servidor.", "TOO_LARGE")
+                        f.write(chunk)
+            except BaseException:
+                try: os.unlink(path)
+                except OSError: pass
+                raise
+            if written == 0:
+                raise ApiError(502, "O provedor retornou um arquivo vazio.", "NO_OUTPUT")
+            return path
+
+        errors = []
+        try:
+            request_body = {
+                "url": url,
+                "downloadMode": "audio" if audio else "auto",
+                "audioFormat": choice["audioFormat"] if choice["audioFormat"] in ("best", "mp3", "ogg", "wav", "opus") else "mp3",
+                "audioBitrate": str(choice["bitrateKbps"]),
+                "videoQuality": str(choice["height"] or "max"),
+                "filenameStyle": "pretty",
+            }
+            meta = requests.post(s.cobalt_api_url + "/", json=request_body, headers={"Accept": "application/json"}, timeout=(10, s.analyze_timeout_s))
+            meta.raise_for_status()
+            payload = meta.json()
+            target = payload.get("url") if payload.get("status") in ("tunnel", "redirect") else None
+            if target:
+                if target.startswith(s.cobalt_public_url + "/"):
+                    target = s.cobalt_api_url + target[len(s.cobalt_public_url):]
+                else:
+                    target = guard(target)
+                media = requests.get(target, timeout=(10, s.job_timeout_s), stream=True)
+                try:
+                    media.raise_for_status()
+                    save_stream(media, payload.get("filename", ""), "cobalt")
+                    return True
+                finally:
+                    media.close()
+            errors.append("Cobalt não retornou um único arquivo direto")
+        except ApiError:
+            raise
+        except (requests.RequestException, ValueError, KeyError) as e:
+            errors.append("Cobalt: %s" % type(e).__name__)
+
+        uhost = urlparse(url).hostname.lower().removeprefix("www.") if urlparse(url).hostname else ""
+        platform = next((p for suffix, p in (("instagram.com", "meta"), ("facebook.com", "meta"), ("youtube.com", "youtube"), ("youtu.be", "youtube"), ("tiktok.com", "tiktok"), ("twitter.com", "twitter"), ("x.com", "twitter"), ("pinterest.com", "pinterest"), ("reddit.com", "reddit"), ("soundcloud.com", "soundcloud"), ("spotify.com", "spotify"), ("threads.net", "threads"), ("terabox.com", "terabox")) if uhost == suffix or uhost.endswith("." + suffix)), None)
+        if platform:
+            try:
+                response = requests.get(s.universal_downloader_api_url + "/api/%s/download" % platform, params={"url": url}, timeout=(10, s.analyze_timeout_s))
+                response.raise_for_status()
+                data = response.json().get("data")
+                sections = ("audios", "audio", "downloads") if audio else ("videos", "video", "downloads")
+                candidates = []
+                for section in sections:
+                    value = data.get(section) if isinstance(data, dict) else None
+                    if isinstance(value, list): candidates.extend(item for item in value if isinstance(item, dict))
+                    elif isinstance(value, dict): candidates.append(value)
+                if isinstance(data, dict) and isinstance(data.get("downloads"), list):
+                    candidates.extend(item for item in data["downloads"] if isinstance(item, dict))
+                candidate = next((item for item in candidates if isinstance(item.get("url"), str) and item["url"].startswith(("https://", "http://"))), None)
+                if candidate:
+                    target = guard(candidate["url"])
+                    media = requests.get(target, timeout=(10, s.job_timeout_s), stream=True)
+                    try:
+                        media.raise_for_status()
+                        save_stream(media, candidate.get("format", ""), "universal")
+                        return True
+                    finally:
+                        media.close()
+                errors.append("universalDownloader não retornou link de mídia direto")
+            except ApiError:
+                raise
+            except (requests.RequestException, ValueError, KeyError) as e:
+                errors.append("universalDownloader: %s" % type(e).__name__)
+        log.info("fallback de mídia sem saída: %s", "; ".join(errors))
+        return False
+
     def analyze(url):
         url = guard(url)
         key = url.lower()
@@ -139,21 +240,141 @@ def create_app(settings=None, runner=None, verifier=None, resolver=urlguard.defa
     # ---------------------------------------------------------------- rotas
     @app.get("/v1/health")
     def health():
-        return jsonify({"ok": True, "ytdlp": runner.version(), "ffmpeg": runner.ffmpeg_available() if hasattr(runner, "ffmpeg_available") else None})
+        return jsonify({"ok": True, "ytdlp": runner.version(), "ffmpeg": runner.ffmpeg_available() if hasattr(runner, "ffmpeg_available") else None,
+                        "galleryDl": shutil.which("gallery-dl") is not None, "instaloader": shutil.which("instaloader") is not None,
+                        "cobalt": bool(s.cobalt_api_url), "universalDownloader": bool(s.universal_downloader_api_url)})
 
     @app.get("/v1/capabilities")
     def capabilities():
         return jsonify({
             "providers": [
                 {"id": "ytdlp", "available": True, "version": runner.version(), "note": "1000+ sites; metadados e download (com regra de autorização)"},
-                {"id": "gallery-dl", "available": False, "note": "não instalado: GPL-2.0 e uso de memória; imagens/galerias não suportadas"},
-                {"id": "instaloader", "available": False, "note": "não instalado: exige login e raspagem que o Instagram não permite"},
-                {"id": "cobalt", "available": False, "note": "não instalado: exige instância própria (AGPL-3.0)"},
+                {"id": "gallery-dl", "available": shutil.which("gallery-dl") is not None, "note": "download de galerias e coleções"},
+                {"id": "instaloader", "available": shutil.which("instaloader") is not None, "note": "download de conteúdo público do Instagram"},
+                {"id": "cobalt", "available": bool(s.cobalt_api_url), "note": "instância própria, acessível pelo backend autenticado"},
+                {"id": "universalDownloader", "available": bool(s.universal_downloader_api_url), "note": "instância interna, acessível pelo backend autenticado"},
             ],
             "limits": {"maxDurationMin": s.max_duration_min, "maxDownloadMb": s.max_download_mb, "maxConcurrentDownloads": s.max_concurrent_downloads},
             "authorization": {"creativeCommons": True, "authorizedDomains": len(s.authorized_domains), "authorizedChannels": len(s.authorized_channels)},
             "streaming": False,
         })
+
+    @app.post("/v1/providers/<provider>/download")
+    def provider_download(provider):
+        """Baixa pelo provedor indicado; o cliente recebe um ZIP temporário sem persistência."""
+        if provider not in ("gallery-dl", "instaloader", "cobalt", "universalDownloader"):
+            raise ApiError(404, "Provedor desconhecido", "NOT_FOUND")
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            raise ApiError(400, "JSON inválido", "BAD_REQUEST")
+        url = guard(body.get("url", ""))
+        host = url.split("/", 3)[2].lower().removeprefix("www.")
+        if not any(host == domain.removeprefix("www.") or host.endswith("." + domain.removeprefix("www.")) for domain in s.authorized_domains):
+            raise ApiError(403, "Esta fonte não está autorizada no servidor.", "NOT_AUTHORIZED")
+        if not slots.acquire(blocking=False):
+            raise ApiError(429, "O servidor está processando outro download. Tente de novo em instantes.", "BUSY")
+        released = False
+
+        def release_slot():
+            nonlocal released
+            if not released:
+                released = True
+                slots.release()
+
+        if provider in ("cobalt", "universalDownloader"):
+            base = s.cobalt_api_url if provider == "cobalt" else s.universal_downloader_api_url
+            if not base:
+                release_slot()
+                raise ApiError(503, "A API deste provedor não está configurada no servidor.", "PROVIDER_UNAVAILABLE")
+            try:
+                if provider == "cobalt":
+                    upstream = requests.post(base + "/", json={"url": url, "videoQuality": "1080", "filenameStyle": "pretty"}, headers={"Accept": "application/json"}, timeout=(10, s.analyze_timeout_s))
+                    if upstream.status_code >= 400:
+                        raise ApiError(502, "A API do Cobalt recusou a solicitação.", "PROVIDER_ERROR")
+                    payload = upstream.json()
+                    target = payload.get("url") if payload.get("status") in ("tunnel", "redirect") else None
+                    if not target:
+                        raise ApiError(422, "O Cobalt não retornou um arquivo direto para este link.", "PROVIDER_ERROR")
+                    if target.startswith(s.cobalt_public_url + "/"):
+                        local_path = target[len(s.cobalt_public_url):]
+                        target = s.cobalt_api_url + local_path
+                    else:
+                        target = guard(target)
+                    media = requests.get(target, timeout=(10, s.job_timeout_s), stream=True)
+                    if media.status_code >= 400:
+                        media.close()
+                        raise ApiError(502, "O Cobalt não entregou o arquivo.", "PROVIDER_ERROR")
+                    name = os.path.basename(payload.get("filename") or "download.bin")[:120]
+                    def cobalt_stream():
+                        try:
+                            yield from media.iter_content(64 * 1024)
+                        finally:
+                            media.close()
+                            release_slot()
+                    return Response(cobalt_stream(), mimetype=media.headers.get("Content-Type", "application/octet-stream"), headers={"Content-Disposition": "attachment; filename=\"%s\"" % name.replace('"', ''), "Cache-Control": "no-store"})
+
+                # O universalDownloader documenta respostas JSON por plataforma; retornamos esse payload ao cliente.
+                uhost = url.split("/", 3)[2].lower().removeprefix("www.")
+                platform = next((p for suffix, p in (("instagram.com", "meta"), ("facebook.com", "meta"), ("youtube.com", "youtube"), ("youtu.be", "youtube"), ("tiktok.com", "tiktok"), ("twitter.com", "twitter"), ("x.com", "twitter"), ("pinterest.com", "pinterest"), ("reddit.com", "reddit"), ("soundcloud.com", "soundcloud"), ("spotify.com", "spotify"), ("threads.net", "threads"), ("terabox.com", "terabox")) if uhost == suffix or uhost.endswith("." + suffix)), None)
+                if not platform:
+                    raise ApiError(422, "O universalDownloader não tem uma rota mapeada para este domínio.", "UNSUPPORTED")
+                upstream = requests.get(base + "/api/%s/download" % platform, params={"url": url}, timeout=(10, s.analyze_timeout_s))
+                if upstream.status_code >= 400:
+                    raise ApiError(502, "O universalDownloader recusou a solicitação.", "PROVIDER_ERROR")
+                result = upstream.content
+                release_slot()
+                return Response(result, mimetype="application/json", headers={"Cache-Control": "no-store"})
+            except ApiError:
+                release_slot()
+                raise
+            except (requests.RequestException, ValueError):
+                release_slot()
+                raise ApiError(502, "Não foi possível consultar a API do provedor.", "PROVIDER_ERROR")
+
+        workdir = tempfile.mkdtemp(prefix="nebuly-provider-")
+        try:
+            if provider == "gallery-dl":
+                cmd = ["gallery-dl", "--no-input", "--directory", workdir, url]
+            else:
+                # Só conteúdo público; não aceita sessão/cookies enviados pelo cliente.
+                match = re.search(r"instagram\.com/(?:p|reel|tv)/([^/?#]+)", url, re.I)
+                if not match:
+                    raise ApiError(400, "O link do Instagram precisa apontar para uma publicação pública.", "BAD_REQUEST")
+                cmd = ["instaloader", "--dirname-pattern", workdir, "--filename-pattern", "{shortcode}_{date_utc}", "--no-captions", "--no-metadata-json", "--no-compress-json", "--", match.group(1)]
+            try:
+                subprocess.run(cmd, check=True, timeout=s.job_timeout_s, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            except subprocess.TimeoutExpired:
+                raise ApiError(504, "O provedor excedeu o tempo limite.", "TIMEOUT")
+            except subprocess.CalledProcessError as e:
+                log.warning("provider=%s falhou: %s", provider, (e.stderr or b"").decode("utf-8", "replace")[-500:])
+                raise ApiError(502, "O provedor não conseguiu obter o conteúdo.", "PROVIDER_ERROR")
+            files = []
+            for root, _, names in os.walk(workdir):
+                for filename in names:
+                    path = os.path.join(root, filename)
+                    if os.path.isfile(path):
+                        files.append(path)
+            if not files:
+                raise ApiError(502, "O provedor não gerou arquivos.", "NO_OUTPUT")
+            archive = shutil.make_archive(workdir, "zip", workdir)
+            size = os.path.getsize(archive)
+            if s.max_download_mb and size > s.max_download_mb * 1024 * 1024:
+                raise ApiError(413, "O arquivo passa do limite do servidor.", "TOO_LARGE")
+
+            def stream_archive():
+                try:
+                    with open(archive, "rb") as f:
+                        while chunk := f.read(64 * 1024):
+                            yield chunk
+                finally:
+                    shutil.rmtree(workdir, ignore_errors=True)
+                    release_slot()
+
+            return Response(stream_archive(), mimetype="application/zip", headers={"Content-Length": str(size), "Content-Disposition": "attachment; filename=\"%s.zip\"" % provider.replace('-', '_'), "Cache-Control": "no-store"})
+        except BaseException:
+            shutil.rmtree(workdir, ignore_errors=True)
+            release_slot()
+            raise
 
     @app.get("/v1/search")
     def search():
@@ -209,7 +430,14 @@ def create_app(settings=None, runner=None, verifier=None, resolver=urlguard.defa
                 slots.release()
 
         try:
-            runner_call(runner.download, info["webpageUrl"] or b["url"], planner.build_download_args(choice, workdir, s.max_download_mb, s.max_duration_min), s.job_timeout_s)
+            try:
+                runner_call(runner.download, info["webpageUrl"] or b["url"], planner.build_download_args(choice, workdir, s.max_download_mb, s.max_duration_min), s.job_timeout_s)
+            except ApiError as primary_error:
+                if primary_error.kind not in ("UNSUPPORTED", "EXTRACTOR_BROKEN", "NETWORK"):
+                    raise
+                if not alternate_media(b["url"], choice, workdir):
+                    raise primary_error
+                log.info("download fallback usado id=%s", info["id"])
             files = [(n, os.path.getsize(os.path.join(workdir, n))) for n in os.listdir(workdir) if os.path.isfile(os.path.join(workdir, n))]
             name = planner.pick_output(files, choice["kind"] == "audio")
             if not name:

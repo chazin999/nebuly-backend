@@ -50,3 +50,9 @@ services:
         value: "20"
       - key: MAX_CONCURRENT_DOWNLOADS
         value: "1"
+      - key: COBALT_API_URL
+        value: http://127.0.0.1:9001
+      - key: COBALT_PUBLIC_URL
+        value: https://nebuly-media.onrender.com/v1/cobalt
+      - key: UNIVERSAL_DOWNLOADER_API_URL
+        value: http://127.0.0.1:3000

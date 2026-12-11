@@ -19,6 +19,10 @@ class Settings:
         self.max_duration_min = int(g("MAX_DURATION_MIN", "20"))
         self.max_download_mb = int(g("MAX_DOWNLOAD_MB", "80"))
         self.max_concurrent_downloads = int(g("MAX_CONCURRENT_DOWNLOADS", "1"))
+        # Endereços opcionais para APIs mantidas como serviços separados.
+        self.cobalt_api_url = g("COBALT_API_URL", "http://127.0.0.1:9001").rstrip("/")
+        self.cobalt_public_url = g("COBALT_PUBLIC_URL", "https://nebuly-media.onrender.com/v1/cobalt").rstrip("/")
+        self.universal_downloader_api_url = g("UNIVERSAL_DOWNLOADER_API_URL", "http://127.0.0.1:3000").rstrip("/")
         self.job_timeout_s = int(g("JOB_TIMEOUT_S", "600"))
         self.analyze_timeout_s = int(g("ANALYZE_TIMEOUT_S", "60"))
         self.log_level = g("LOG_LEVEL", "INFO").upper()

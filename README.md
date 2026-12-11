@@ -5,7 +5,7 @@ Dois serviços para o plano **gratuito** do Render + um PostgreSQL gratuito (`re
 | Serviço | Pasta | Faz |
 |---|---|---|
 | **nebuly-social** | `social/` | contas (login Google, sem senhas), perfis, busca de usuários, amizades, bloqueio/denúncia, presença online/offline e notificações em **tempo real (SSE)**, tudo no PostgreSQL |
-| **nebuly-media** | `media/` | pesquisa, metadados e **download autorizado** com yt-dlp + FFmpeg (Docker); o arquivo é entregue na resposta e a pasta temporária é apagada |
+| **nebuly-media** | `media/` | pesquisa, metadados e downloads autorizados via yt-dlp, gallery-dl, Instaloader, Cobalt e universalDownloader (Docker); os auxiliares ficam internos ao container |
 
 ## Publicar (uma vez)
 1. Crie um repositório vazio no GitHub (ex.: `nebuly-backend`) e envie esta pasta:
@@ -38,6 +38,7 @@ Sem segredos no app/repositório (tudo em variáveis de ambiente) · tokens veri
 - O PostgreSQL gratuito do Render **expira** (segundo a documentação do Render que conheço: 30 dias, com um período de carência); para dados permanentes use um plano pago ou um Postgres gratuito externo (Neon, Supabase): basta trocar `DATABASE_URL`. Confirme os prazos no painel.
 - Disco efêmero: nada é guardado em arquivo (por isso o download é entregue na resposta).
 - yt-dlp a partir de IPs de datacenter costuma receber "confirme que você não é um robô" no YouTube; o servidor **não** usa cookies nem contorna isso. Fontes como archive.org e conteúdo Creative Commons funcionam melhor.
+- `GET /v1/capabilities` informa os motores ativos. Downloads de provedores continuam limitados a `AUTHORIZED_DOMAINS`; a API exige o Bearer token Google.
 - Presença e entrega SSE são em memória de **uma** instância (1 worker). Notificações ficam salvas no banco, então nada se perde se reiniciar.
 
 ## Testes

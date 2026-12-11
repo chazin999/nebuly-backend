@@ -40,8 +40,8 @@ services:
     envVars:
       - key: NEBULY_GOOGLE_CLIENT_IDS
         sync: false
-      - key: AUTHORIZED_DOMAINS     # sites que VOCÊ autoriza (ex.: archive.org). Vazio = só conteúdo Creative Commons
-        sync: false
+      - key: AUTHORIZED_DOMAINS     # plataformas públicas suportadas; outros domínios podem ser configurados
+        value: youtube.com,youtu.be,tiktok.com,instagram.com
       - key: AUTHORIZED_CHANNELS    # opcional: extrator:id (ex.: youtube:UCxxxxxxxx)
         sync: false
       - key: MAX_DOWNLOAD_MB

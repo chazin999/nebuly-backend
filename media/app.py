@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import uuid
+import requests
 from collections import defaultdict, deque
 from urllib.parse import quote, urlparse
 
@@ -126,13 +127,13 @@ def create_app(settings=None, runner=None, verifier=None, resolver=urlguard.defa
 
         def save_stream(stream, suggested="", fallback="download"):
             disposition = stream.headers.get("Content-Disposition", "")
-            match = re.search(r"filename\\*=UTF-8''([^;]+)|filename=\\\"?([^;\\\"]+)", disposition, re.I)
+            match = re.search(r"filename\*=UTF-8''([^;]+)|filename=\"?([^;\"]+)", disposition, re.I)
             header_name = (match.group(1) or match.group(2)) if match else ""
             name = os.path.basename(header_name or suggested or fallback)
             ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
             if ext not in extensions:
                 ext = (choice["audioFormat"] if audio and choice["audioFormat"] in extensions else "m4a") if audio else choice["container"]
-            base = re.sub(r"[^\\w .()\\-]+", "_", name.rsplit(".", 1)[0], flags=re.UNICODE).strip(" ._")[:100] or fallback
+            base = re.sub(r"[^\w .()\-]+", "_", name.rsplit(".", 1)[0], flags=re.UNICODE).strip(" ._")[:100] or fallback
             path = os.path.join(workdir, "%s.%s" % (base, ext))
             written = 0
             cap = s.max_download_mb * 1024 * 1024 if s.max_download_mb else 0

@@ -13,7 +13,7 @@ class Settings:
         self.cors_origins = {x.strip() for x in g("CORS_ORIGINS").split(",") if x.strip()}
         self.rate_limit_per_min = int(g("RATE_LIMIT_PER_MIN", "30"))
         self.anon_rate_limit_per_min = int(g("ANON_RATE_LIMIT_PER_MIN", "30"))
-        # Fontes que o DONO do servidor autorizou (alem de conteudo com licenca Creative Commons)
+        # Plataformas públicas suportadas e domínios adicionais configurados pelo dono do servidor.
         self.authorized_domains = lst("AUTHORIZED_DOMAINS")
         self.authorized_channels = lst("AUTHORIZED_CHANNELS")   # formato extrator:id, ex.: youtube:UCxxxx
         self.max_duration_min = int(g("MAX_DURATION_MIN", "20"))

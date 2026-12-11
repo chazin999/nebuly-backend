@@ -12,7 +12,10 @@ def normalize_info(raw: dict) -> dict:
         v = f.get("vcodec") not in (None, "none", "")
         a = f.get("acodec") not in (None, "none", "")
         formats.append({"id": str(f["format_id"]), "ext": f.get("ext") or "bin", "video": v, "audio": a, "height": f.get("height"), "fps": f.get("fps"),
-                        "abr": f.get("abr"), "sizeBytes": f.get("filesize") or f.get("filesize_approx"), "drm": drm})
+                        "width": f.get("width"), "vcodec": f.get("vcodec"), "acodec": f.get("acodec"), "tbr": f.get("tbr"),
+                        "abr": f.get("abr"), "formatNote": f.get("format_note"), "protocol": f.get("protocol"),
+                        "filesize": f.get("filesize"), "filesizeApprox": f.get("filesize_approx"),
+                        "sizeBytes": f.get("filesize") or f.get("filesize_approx"), "drm": drm})
     thumb = raw.get("thumbnail") if isinstance(raw.get("thumbnail"), str) and raw["thumbnail"].startswith(("http://", "https://")) else None
     page = raw.get("webpage_url") or raw.get("original_url") or ""
     domain = (raw.get("webpage_url_domain") or re.sub(r"^https?://([^/:]+).*$", r"\1", page)).lower().removeprefix("www.")

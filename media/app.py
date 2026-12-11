@@ -397,7 +397,14 @@ def create_app(settings=None, runner=None, verifier=None, resolver=urlguard.defa
     def analyze_route():
         info = analyze(request.args.get("url", ""))
         d = decision(info)
-        out = {k: info[k] for k in ("id", "extractor", "title", "uploader", "channelId", "durationSec", "thumbnail", "webpageUrl", "domain", "license", "isLive", "isPlaylist")}
+        out = {k: info[k] for k in ("id", "extractor", "title", "uploader", "channelId", "durationSec", "thumbnail", "webpageUrl", "domain", "license", "description", "isLive", "isPlaylist", "availability", "artist", "track", "album")}
+        out["uploaderId"] = info.get("channelId")
+        out["formats"] = [{
+            "format_id": f["id"], "ext": f["ext"], "vcodec": f.get("vcodec") or ("present" if f["video"] else "none"),
+            "acodec": f.get("acodec") or ("present" if f["audio"] else "none"), "width": f.get("width"), "height": f.get("height"),
+            "fps": f.get("fps"), "abr": f.get("abr"), "tbr": f.get("tbr"), "filesize": f.get("filesize"),
+            "filesize_approx": f.get("filesizeApprox"), "format_note": f.get("formatNote"), "protocol": f.get("protocol"), "has_drm": f["drm"],
+        } for f in info["formats"]]
         out["heights"] = sorted({f["height"] for f in info["formats"] if f["video"] and f["height"]}, reverse=True)
         out["hasAudio"] = any(f["audio"] for f in info["formats"]); out["hasVideo"] = any(f["video"] for f in info["formats"])
         out["audioFormats"] = [k for k in planner.AUDIO]; out["containers"] = list(planner.CONTAINERS)

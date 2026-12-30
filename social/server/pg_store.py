@@ -11,6 +11,11 @@ class PgStore:
     def __init__(self, url):
         self.conn = psycopg.connect(url, row_factory=dict_row)
         self.initialize()
+        try:
+            from .profile_maintenance import run
+        except ImportError:
+            from profile_maintenance import run
+        run(self.conn)
 
     def execute(self, sql, args=()):
         sql = re.sub(r"\b(" + "|".join(TABLES) + r")\b", lambda m: "nebuly104_" + m[0], sql)
